@@ -1,0 +1,40 @@
+name: iOS device build
+on: workflow_dispatch
+permissions:
+  contents: write
+concurrency: ios-device
+jobs:
+  build:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Verify unpublished build input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$api" > "$RUNNER_TEMP/releases.json"
+          id=$(jq -er '[.[] | select(.draft) | .assets[] | select(.state=="uploaded" and .size==726472049)] | if length==1 then .[0].id else error("Expected one draft asset") end' "$RUNNER_TEMP/releases.json")
+          gh api "$api/assets/$id" -H 'Accept: application/octet-stream' > input.zip
+          echo '97e103b3e21ce715a2e3cff68c55e811a0c4a9e22139944adf0d958949edbf11  input.zip' | shasum -a 256 -c -
+          unzip -q input.zip
+      - name: Compile unsigned arm64 application
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          df -h .
+          if ! bash build_unsigned.sh > "$RUNNER_TEMP/build.log" 2>&1; then
+            grep -Ei 'error:|fatal error|permission denied|no space left|failed with exit code' "$RUNNER_TEMP/build.log" | tail -10 | cut -c1-220 || true
+            exit 1
+          fi
+          test -s ios-build.*/JellyBrawl_iOS_v1.ipa
+      - name: Return package as a separate unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd ios-build.*
+          shasum -a 256 -c JellyBrawl_iOS_v1.ipa.sha256
+          gh release create "device-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --repo "$GITHUB_REPOSITORY" --draft --title 'Unsigned device build - DO NOT PUBLISH' --notes 'Internal device test only.' JellyBrawl_iOS_v1.ipa JellyBrawl_iOS_v1.ipa.sha256
